@@ -47,6 +47,15 @@ sudo ./install.sh -y     # defaults / keep existing config
 sudo ./uninstall.sh      # remove; BIOS auto is restored when the service stops
 ```
 
+From a preset, a ready config for a known machine (see [Presets](#presets)):
+
+```bash
+sudo ./install.sh --config presets/optiplex-7080-micro/optiplex-fan.conf      # its values as defaults
+sudo ./install.sh -y --config presets/optiplex-7080-micro/optiplex-fan.conf   # take them as they are
+curl -fsSL https://raw.githubusercontent.com/despotix/dell-mff-fan-controller/main/get.sh \
+  | sudo bash -s -- -y --config presets/optiplex-7080-micro/optiplex-fan.conf
+```
+
 Check it afterwards:
 
 ```bash
@@ -218,6 +227,27 @@ journal output is for grepping.
 | `ALARM_LEN` / `ALARM_LONG_LEN` | 150 / 600 | short and long beep, in ms |
 | `ALARM_GAP` | 150 | ms between beeps in a signal |
 | `ALARM_REPEAT_GAP` | 5 | seconds between repeats |
+
+## Presets
+
+A preset is a complete `/etc/optiplex-fan.conf` for one known machine, kept as
+`presets/<name>/optiplex-fan.conf` with the reason for each value in its
+comments. `--config FILE` loads it on top of the existing config and the
+built-in defaults: interactively its values become the bracketed defaults; with
+`-y` they are checked against the same ranges as the prompts and written as
+they are. A relative path is tried in the current directory first, then in the
+source tree, so the same path works from a clone and through `get.sh`. Any
+config file works this way, a copy of `/etc/optiplex-fan.conf` from another
+box included.
+
+| preset | machine | differs from the defaults |
+|---|---|---|
+| [`optiplex-7080-micro`](presets/optiplex-7080-micro/optiplex-fan.conf) | 7080 Micro, i5-10500T, 64 GB, 24/7 VM host | `T_QUIET` 70, `T_BOOST` 78, `T_HOT_HYST` 10, `T_PANIC` 90, alarm through ALSA |
+
+The 7080 preset exists because the defaults boosted ~148 times a day on that
+host. Under its usual load it sits at 66-72°C, and 72% of those boosts were
+started by a single 2-second reading of 75°C that was gone on the next one. The
+same week of readings puts `T_BOOST=78` at about one boost a day.
 
 ## Measurements
 
@@ -446,6 +476,18 @@ sudo /opt/dell/dcc/cctk --Version
 ```
 
 `cctk` requires root even to read a value.
+
+## Version
+
+`optiplex-fan-control.sh --version` prints it; the installer shows it first and
+writes it into the header of `/etc/optiplex-fan.conf`. It is set in one place:
+`FANCTL_VERSION` at the top of `optiplex-fan-control.sh`.
+
+- **1.1.0** — presets (`presets/`, `install.sh --config FILE`); values taken
+  without prompts (`-y`) are range-checked before anything is written; the
+  config header describes `T_BOOST` / `T_PURGE` instead of the old `T_HOT`;
+  a version.
+- **1.0.0** — everything up to commit `9144848`, before versions existed.
 
 ## License
 

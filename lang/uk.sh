@@ -5,6 +5,12 @@
 
 # ---- install.sh ----
 MI_NEED_ROOT="Запускай через sudo: sudo ./install.sh"
+MI_CONFIG_NEEDS_FILE="--config потрібен файл: --config presets/<назва>/optiplex-fan.conf"
+MI_CONFIG_MISSING="Нема такого конфіга: %s (шукав як задано і всередині %s)\n"
+MI_FOUND_PRESET="Завантажено %s — його значення показані в дужках.\n"
+MI_BAD_VALUE="  %s=%s — не ціле число від %s до %s.\n"
+MI_BAD_CHOICE="  %s=%s — не з переліку: %s.\n"
+MI_BAD_CONFIG="Нічого не встановлено: виправ це в %s і запусти знову.\n"
 MI_PANIC_TRIPPED="!! Захист від перегріву заклинено — керування вентилятором ВИМКНЕНО, поки це не прибрати:"
 MI_PANIC_TRACE="   Латч: %s (прибери вручну, коли розберешся з причиною)\n"
 MI_ENTER_INT="  Введіть ціле число від %s до %s.\n"

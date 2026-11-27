@@ -2,16 +2,25 @@
 # Installs (or updates) the two-zone fan-control daemon as a systemd service.
 # Usage: sudo ./install.sh              (interactive prompts)
 #        sudo ./install.sh -y           (non-interactive, keep/use defaults)
+#        sudo ./install.sh --config presets/optiplex-7080-micro/optiplex-fan.conf
+#                                       (values from that file; add -y to take
+#                                        them without questions)
 set -euo pipefail
 
 INTERACTIVE=1
 PROBE=auto
-for arg in "$@"; do
-    case "$arg" in
+PRESET=""
+PRESET_NO_FILE=0
+while [ $# -gt 0 ]; do
+    case "$1" in
         -y|--yes|--non-interactive) INTERACTIVE=0 ;;
         --probe)    PROBE=yes ;;
         --no-probe) PROBE=no ;;
+        -c|--config)
+            if [ $# -ge 2 ]; then PRESET=$2; shift; else PRESET_NO_FILE=1; fi ;;
+        --config=*) PRESET=${1#--config=} ;;
     esac
+    shift
 done
 # Prompts read from /dev/tty, not stdin, so that `curl ... | sudo bash` still
 # asks questions instead of silently taking defaults. Test what we actually
@@ -24,6 +33,13 @@ SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # English is defined here; lang/load.sh overrides it when FANCTL_LANG is set.
 # %s conversions must survive translation in the same order.
 MI_NEED_ROOT="Run with sudo: sudo ./install.sh"
+MI_VERSION="dell-mff-fan-controller %s\n"
+MI_CONFIG_NEEDS_FILE="--config needs a file: --config presets/<name>/optiplex-fan.conf"
+MI_CONFIG_MISSING="No such config file: %s (tried as given and inside %s)\n"
+MI_FOUND_PRESET="Loaded %s — its values are shown in brackets.\n"
+MI_BAD_VALUE="  %s=%s is not a whole number between %s and %s.\n"
+MI_BAD_CHOICE="  %s=%s is not one of: %s.\n"
+MI_BAD_CONFIG="Nothing installed: fix these in %s and run again.\n"
 MI_PANIC_TRIPPED="!! The overheat brake is latched — fan control is OFF until this is cleared:"
 MI_PANIC_TRACE="   Latch: %s (remove it once you have dealt with the cause)\n"
 MI_ENTER_INT="  Enter a whole number between %s and %s.\n"
@@ -150,6 +166,31 @@ if [ "$EUID" -ne 0 ]; then
 fi
 CONF_FILE=/etc/optiplex-fan.conf
 
+FANCTL_VERSION=$(sed -n 's/^FANCTL_VERSION=//p' "$SRC_DIR/optiplex-fan-control.sh")
+printf "$MI_VERSION" "${FANCTL_VERSION:-unknown}"
+
+# --config: a relative path is tried against the current directory first, then
+# against the source tree. Under get.sh the tree is a temporary directory the
+# caller never sees, and presets/ lives inside it.
+PRESET_LABEL=""
+if (( PRESET_NO_FILE )); then
+    echo "$MI_CONFIG_NEEDS_FILE" >&2
+    exit 2
+fi
+if [ -n "$PRESET" ]; then
+    if [ ! -f "$PRESET" ] && [[ "$PRESET" != /* ]] && [ -f "$SRC_DIR/$PRESET" ]; then
+        PRESET="$SRC_DIR/$PRESET"
+    fi
+    if [ ! -f "$PRESET" ] || [ ! -r "$PRESET" ]; then
+        printf "$MI_CONFIG_MISSING" "$PRESET" "$SRC_DIR" >&2
+        exit 1
+    fi
+    PRESET="$(cd "$(dirname "$PRESET")" && pwd)/$(basename "$PRESET")"
+    # Name it the way the README does when it comes from this tree, not by a
+    # temporary path that is gone once the installer exits.
+    PRESET_LABEL=${PRESET#"$SRC_DIR"/}
+fi
+
 # Defaults, overridden by an existing config if present (so re-running this
 # installer on an already-configured box lets you tweak the current values).
 T_QUIET=65
@@ -172,6 +213,9 @@ ALARM_REPEATS=3
 ALARM_BACKEND=auto
 ALARM_ALSA_DEV=
 [ -f "$CONF_FILE" ] && source "$CONF_FILE"
+# A preset goes on top: its values win, and any key it leaves out keeps the
+# existing config's value, or the built-in default.
+[ -n "$PRESET" ] && source "$PRESET"
 
 # An old linear-curve config may still be lying around; its keys are gone.
 T_QUIET=${T_QUIET:-65}
@@ -330,7 +374,11 @@ prompt_yesno() {
 
 if [ "$INTERACTIVE" -eq 1 ]; then
     echo "$MI_HEADER"
-    [ -f "$CONF_FILE" ] && printf "$MI_FOUND_CONF" "$CONF_FILE"
+    if [ -n "$PRESET" ]; then
+        printf "$MI_FOUND_PRESET" "$PRESET_LABEL"
+    elif [ -f "$CONF_FILE" ]; then
+        printf "$MI_FOUND_CONF" "$CONF_FILE"
+    fi
     echo "$MI_KEEP_HINT"
     echo
     echo "$MI_ZONES"
@@ -489,12 +537,60 @@ if [ "$INTERACTIVE" -eq 1 ]; then
         exit 1
     fi
 else
-    printf "$MI_NONINTERACTIVE" "$( [ -f "$CONF_FILE" ] && printf "$MI_NI_EXISTING" "$CONF_FILE" || echo "$MI_NI_DEFAULTS" )"
+    if [ -n "$PRESET" ]; then
+        printf "$MI_NONINTERACTIVE" "$PRESET_LABEL"
+    else
+        printf "$MI_NONINTERACTIVE" "$( [ -f "$CONF_FILE" ] && printf "$MI_NI_EXISTING" "$CONF_FILE" || echo "$MI_NI_DEFAULTS" )"
+    fi
+    # Prompted values are range-checked as they are typed. These came from a
+    # file nobody typed into just now, so check them against the same ranges
+    # before anything is written — a typo in a preset must not reach the
+    # daemon, which would read a non-number as 0.
+    bad=0
+    check_int() {
+        local name="$1" min="$2" max="$3" val="${!1}"
+        if ! [[ "$val" =~ ^[0-9]+$ ]] || (( 10#$val < min || 10#$val > max )); then
+            printf "$MI_BAD_VALUE" "$name" "$val" "$min" "$max" >&2
+            bad=1
+        fi
+    }
+    check_choice() {
+        local name="$1" choices="$2" val="${!1}"
+        if ! [[ " $choices " == *" $val "* ]]; then
+            printf "$MI_BAD_CHOICE" "$name" "$val" "$choices" >&2
+            bad=1
+        fi
+    }
+    check_int T_QUIET 30 90
+    check_int T_HYST 1 20
+    check_int T_BOOST 0 99
+    check_int T_PURGE 0 99
+    check_int T_HOT_HYST 1 30
+    check_int QUIET_PWM 0 "$QUIET_MAX"
+    check_int INTERVAL 1 10
+    check_int T_PANIC 0 99
+    if [[ "$T_PANIC" =~ ^[0-9]+$ ]] && (( 10#$T_PANIC > 0 )); then
+        check_int PANIC_RECOVER 30 $(( 10#$T_PANIC - 1 ))
+        check_int PANIC_TIMEOUT 10 3600
+        check_choice PANIC_ACTION "poweroff reboot"
+    fi
+    check_int LATCH_T_PANIC 0 99
+    check_int LATCH_PANIC_RECOVER 30 99
+    check_int LATCH_PANIC_TIMEOUT 10 3600
+    check_int ALARM 0 1
+    check_int ALARM_DELAY 0 600
+    check_int ALARM_REPEATS 1 20
+    check_choice ALARM_BACKEND "auto beep console alsa none"
+    if (( bad )); then
+        printf "$MI_BAD_CONFIG" "${PRESET_LABEL:-$CONF_FILE}" >&2
+        exit 1
+    fi
 fi
 
 cat > "$CONF_FILE" <<EOF
 # Config for optiplex-fan.service — edit, then \`sudo systemctl restart optiplex-fan\`,
 # or re-run install.sh for an interactive prompt.
+# Written by dell-mff-fan-controller ${FANCTL_VERSION:-unknown}${PRESET_LABEL:+ from $PRESET_LABEL}.
 #
 # T_QUIET:   CPU package temperature (C) at which the daemon hands the fan back
 #            to BIOS automatic control. Everything above this point — including
@@ -506,15 +602,18 @@ cat > "$CONF_FILE" <<EOF
 #            clamped away — they would be the opposite of quiet.
 # INTERVAL:  seconds between temperature checks (clamped to 1..10 by the daemon,
 #            which must stay well inside the service's WatchdogSec).
-# T_HOT:         CPU temperature (C) from which the daemon drives the fan flat
-#                out (pwm 255, ~4800 RPM) instead of waiting for the BIOS. The
+# T_BOOST:       CPU temperature (C) from which the daemon writes pwm 255 once
+#                and leaves it (~3250 RPM) instead of waiting for the BIOS. The
 #                stock curve ramps far too slowly up here: measured, the same
 #                12-thread load settles at 91C behind the BIOS curve and at 81C
 #                with the fan already spun up. 0 disables the zone.
-# T_HOT_HYST:    how far below T_HOT the CPU must fall before the fan is handed
-#                back to the BIOS. Separate from T_HYST because the top zone
-#                wants a tighter grip: once the fan is flat out it should stay
-#                there until the package has genuinely come down.
+# T_PURGE:       CPU temperature (C) from which pwm 255 is rewritten every
+#                INTERVAL. Each write restarts the EC's burst, so back to back
+#                they hold ~4600 RPM. 0 disables the zone.
+# T_HOT_HYST:    how far below T_BOOST / T_PURGE the CPU must fall before that
+#                zone is released. Separate from T_HYST because the top zones
+#                want a tighter grip: once the fan is up it should stay there
+#                until the package has genuinely come down.
 # T_PANIC:       CPU temperature (C) at which the daemon sounds the alarm and
 #                holds the fan in purge. By this point the fan is already flat
 #                out from T_PURGE, so this is not extra cooling — it is the
