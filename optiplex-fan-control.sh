@@ -45,6 +45,14 @@
 # check.
 set -u
 
+# Release version. This line is the only place it is set: install.sh reads it
+# from here, and the installed copy answers --version on its own.
+FANCTL_VERSION=1.1.0
+if [ "${1:-}" = --version ]; then
+    echo "$FANCTL_VERSION"
+    exit 0
+fi
+
 # CONF, PANIC_FLAG and HWMON_ROOT are overridable so the whole curve can be
 # exercised against a fake sysfs tree. Never set them in production.
 CONF=${CONF:-/etc/optiplex-fan.conf}
@@ -384,7 +392,7 @@ if [ -e "$PANIC_FLAG" ]; then
     done
 fi
 
-echo "Four-zone fan control active."
+echo "Four-zone fan control ${FANCTL_VERSION} active."
 echo "  Temp source: $TEMP_INPUT"
 echo "  PWM control: $PWM (enable: $PWM_ENABLE)"
 echo "  Quiet below ${T_RESUME}C, BIOS auto from ${T_QUIET}C, every ${INTERVAL}s"
