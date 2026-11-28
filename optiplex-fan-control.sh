@@ -47,7 +47,7 @@ set -u
 
 # Release version. This line is the only place it is set: install.sh reads it
 # from here, and the installed copy answers --version on its own.
-FANCTL_VERSION=1.1.0
+FANCTL_VERSION=1.1.1
 if [ "${1:-}" = --version ]; then
     echo "$FANCTL_VERSION"
     exit 0
@@ -145,13 +145,19 @@ PWM_ENABLE="$DELL_DIR/pwm1_enable"
 
 mode=""
 manual=0
-mode_rb=""      # what pwm1 reads back in the current manual mode
+mode_rb=""      # what pwm1 reads back once the EC settled on the manual level
+rb_prev=""      # the previous readback, while mode_rb is still being learned
 
 ping_watchdog() { command -v systemd-notify >/dev/null 2>&1 && systemd-notify WATCHDOG=1; }
 
 # Entering manual control makes the EC blip to full speed, so the level is
 # written in the same breath. Once manual, the enable file is left alone —
 # rewriting it would re-trigger that blip on every boost/purge transition.
+#
+# The readback is not taken here. Straight after a switch the EC still reports
+# the previous level — or nothing at all, coming from BIOS auto — and a
+# reference taken then never matches again, so the drift guard would rewrite
+# the level every cycle and turn boost into purge. apply_zone learns it instead.
 set_manual() {
     local want="$1"
     if (( manual == 0 )); then
@@ -159,7 +165,8 @@ set_manual() {
         manual=1
     fi
     echo "$want" > "$PWM" 2>/dev/null
-    mode_rb=$(cat "$PWM" 2>/dev/null)
+    mode_rb=""
+    rb_prev=""
     return 0
 }
 
@@ -168,6 +175,7 @@ go_auto() {
     echo 2 > "$PWM_ENABLE" || return
     manual=0
     mode_rb=""
+    rb_prev=""
     mode=auto
     echo "-> BIOS auto"
 }
@@ -238,7 +246,7 @@ pick_zone() {
 
 # Put the fan where the given temperature says it belongs, and hold it there.
 apply_zone() {
-    local t="$1"
+    local t="$1" rb
     case "$(pick_zone "$t")" in
         quiet) go_quiet ;;
         auto)  go_auto  ;;
@@ -255,9 +263,20 @@ apply_zone() {
             # Guard against the EC drifting off the level we asked for, but do
             # NOT write unconditionally — an unnecessary write here would kick
             # the fan into the burst we are deliberately not using.
-            if [ "$(cat "$PWM" 2>/dev/null)" != "$mode_rb" ]; then
+            rb=$(cat "$PWM" 2>/dev/null)
+            if [ -z "$mode_rb" ]; then
+                # Still learning what this level reads back as. The EC needs a
+                # moment after a switch, so the reference is the first value
+                # two reads in a row agree on; nothing is written meanwhile.
+                [ -n "$rb" ] && [ "$rb" = "$rb_prev" ] && mode_rb=$rb
+                rb_prev=$rb
+            elif [ "$rb" != "$mode_rb" ]; then
                 echo "$([ "$mode" = quiet ] && echo "$QUIET_PWM" || echo 255)" > "$PWM" 2>/dev/null
-                echo "re-asserted ${mode} level"
+                echo "re-asserted ${mode} level (read ${rb:-nothing}, expected ${mode_rb})"
+                # Learn it again: should the reference itself be wrong, that
+                # costs one write, not a write every cycle.
+                mode_rb=""
+                rb_prev=""
             fi
             ;;
     esac

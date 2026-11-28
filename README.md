@@ -159,7 +159,12 @@ The re-assert behaviour is what separates boost from purge, so it is deliberate
 in both directions: in purge the daemon rewrites `pwm1` every cycle because that
 is the whole mechanism, while in quiet and boost it rewrites **only** if the
 readback has drifted off the expected level — an unnecessary write there would
-kick the fan into the very burst those zones are avoiding.
+kick the fan into the very burst those zones are avoiding. The expected level is
+not taken right after the switch: for a moment the EC still reports the previous
+level, or `No data available` coming from BIOS auto. So the reference is the
+first value two reads in a row agree on, and nothing is written until then.
+Every rewrite learns it again, so a wrong reference costs one write, not a write
+every cycle.
 
 **Expect cycling.** Under a sustained load the fan will alternate between zones,
 because the levels are discrete. Raise `T_BOOST` and `T_PURGE` to trade
@@ -483,6 +488,11 @@ sudo /opt/dell/dcc/cctk --Version
 writes it into the header of `/etc/optiplex-fan.conf`. It is set in one place:
 `FANCTL_VERSION` at the top of `optiplex-fan-control.sh`.
 
+- **1.1.1** — quiet and boost no longer rewrite `pwm1` every cycle. The
+  readback reference was taken straight after the switch, before the EC had
+  moved to the new level, and never matched again: a third of boosts ran at
+  ~4700 RPM like purge, and nearly every quiet spell wrote 0 each cycle. The
+  `re-asserted` journal line now says what was read and what was expected.
 - **1.1.0** — presets (`presets/`, `install.sh --config FILE`); values taken
   without prompts (`-y`) are range-checked before anything is written; the
   config header describes `T_BOOST` / `T_PURGE` instead of the old `T_HOT`;
